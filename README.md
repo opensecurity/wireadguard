@@ -153,122 +153,149 @@ All stack management is handled via the `Makefile`:
   * `make restart`: Performs a clean restart of all services.
 
 <!-- DOCKUMENTOR START -->
+# 🐳 Docker Compose Architecture
 
-### 🐳 Service: theoracle
-- **Image**: mvance/unbound:latest
-- **Ports**: 
-- **Volumes**: ./unbound/:/opt/unbound/etc/unbound/
-- **Depends On**: 
-- **Command**: No command specified
-#### Environment Variables
+This documentation was automatically generated to map out the services, networks, and dependencies defined in the infrastructure.
 
-| Variable | Value |
-|----------|-------|
+## 🏗️ System Overview
 
-### 🐳 Service: blackhole
-- **Image**: adguard/adguardhome:latest
-- **Ports**: 127.0.0.1:3000:3000
-- **Volumes**: adguard_work:/opt/adguardhome/work, ./adguard/conf:/opt/adguardhome/conf
-- **Depends On**: theoracle
-- **Command**: No command specified
-#### Environment Variables
-
-| Variable | Value |
-|----------|-------|
-
-### 🐳 Service: stargate
-- **Image**: linuxserver/wireguard:latest
-- **Ports**: 0.0.0.0:${C_WIREGUARD_PORT}:51820/udp
-- **Volumes**: ./wireguard/conf:/config, /lib/modules:/lib/modules:ro
-- **Depends On**: blackhole
-- **Command**: No command specified
-#### Environment Variables
-
-| Variable | Value |
-|----------|-------|
-| PUID | ${C_PUID} |
-| PGID | ${C_PGID} |
-| TZ | ${C_TZ} |
-| PEERS | ${C_WIREGUARD_PEERS} |
-| PEERDNS | 10.13.37.10 |
-| INTERNAL_SUBNET | 10.42.42.0/24 |
-| ALLOWEDIPS | 0.0.0.0/0 |
-
-
-
-## Networks
-
-
-### Network: vpn_dns_net
-
-
-
-## Graphs
-
-### Network depend
+### Architecture Flowchart
 ```mermaid
+%%{init: {"flowchart": {"defaultRenderer": "elk", "nodeSpacing": 40, "rankSpacing": 50}}}%%
 flowchart TD
-theoracle["theoracle<br>mvance/unbound:latest"]
-blackhole["blackhole<br>adguard/adguardhome:latest<br>Ports: 127.0.0.1:3000:3000"]
-theoracle --> blackhole
-stargate["stargate<br>linuxserver/wireguard:latest<br>Ports: 0.0.0.0:${C_WIREGUARD_PORT}:51820/udp"]
-blackhole --> stargate
-subgraph vpn_dns_net
-theoracle
-blackhole
-stargate
-end
-
+    classDef exposed fill:#2d3748,stroke:#4299e1,stroke-width:2px,color:#fff,rx:5px,ry:5px;
+    classDef internal fill:#1a202c,stroke:#718096,stroke-width:1px,color:#e2e8f0,rx:5px,ry:5px;
+    classDef datastore fill:#2b6cb0,stroke:#63b3ed,stroke-width:2px,color:#fff,rx:8px,ry:8px;
+    theoracle["<b>theoracle</b><br/><i>unbound:latest</i>"]:::internal
+    blackhole(["<b>blackhole</b><br/><i>adguardhome:latest</i><br/>🔌 127.0.0.1:3000:3000"]):::exposed
+    stargate(["<b>stargate</b><br/><i>wireguard:latest</i><br/>🔌 ${C_WIREGUARD_PORT}:51820/udp"]):::exposed
+    blackhole --> theoracle
+    stargate --> blackhole
 ```
 
-### Services depend
-```mermaid
-sankey-beta
-blackhole, stargate, 1
-theoracle, blackhole, 1
-```
-
-### Services ports
-```mermaid
-sankey-beta
-External, blackhole, 1
-External, stargate, 1
-vpn_dns_net, theoracle, 1
-```
-
-## Service Interaction Sequence Diagram
-
+### Service Initialization Sequence
 ```mermaid
 sequenceDiagram
-    participant theoracle as theoracle<br>mvance/unbound:latest
-    participant blackhole as blackhole<br>adguard/adguardhome:latest
-    participant stargate as stargate<br>linuxserver/wireguard:latest
-    theoracle->>blackhole: request/response
-    blackhole->>stargate: request/response
-
+    autonumber
+    participant theoracle as theoracle
+    participant blackhole as blackhole
+    participant stargate as stargate
+    blackhole->>theoracle: Connection / Init
+    stargate->>blackhole: Connection / Init
 ```
 
-## Example Commands
+---
 
-- **Start Services**: `docker compose up -d`
-- **Stop Services**: `docker compose down`
-- **View Logs for a Service**: `docker compose logs [service]`
-
-## Troubleshooting
+## 📦 Services Specification
 
 
-- Ensure Docker is running before starting services.
+### theoracle
+🐳 mvance/unbound:latest
 
-- Check container logs if a service fails to start.
+command: `Default entrypoint`
 
-- Verify network connections if services can't communicate.
+| Configuration | Details |
+|--------------|---------|
+| **Networks** | vpn_dns_net |
+| **Dependencies** | None |
 
 
-## Maintenance Tips
 
 
-- To update a service, modify the image tag and run `docker-compose up -d`.
 
-- Review and apply environment variable changes without rebuilding containers.
 
+**Volumes:**
+* `./unbound/:/opt/unbound/etc/unbound/`
+
+
+
+---
+
+### blackhole
+🐳 adguard/adguardhome:latest
+
+command: `Default entrypoint`
+
+| Configuration | Details |
+|--------------|---------|
+| **Networks** | vpn_dns_net |
+| **Dependencies** | theoracle |
+
+
+**Exposed Ports:**
+* `External: 127.0.0.1:3000:3000`
+
+
+
+
+
+
+**Volumes:**
+* `adguard_work:/opt/adguardhome/work`
+* `./adguard/conf:/opt/adguardhome/conf`
+
+
+
+---
+
+### stargate
+🐳 linuxserver/wireguard:latest
+
+command: `Default entrypoint`
+
+| Configuration | Details |
+|--------------|---------|
+| **Networks** | vpn_dns_net |
+| **Dependencies** | blackhole |
+
+
+**Exposed Ports:**
+* `External: ${C_WIREGUARD_PORT}:51820/udp`
+
+
+
+
+**Environment Variables:**
+```env
+PUID=${C_PUID}
+PGID=${C_PGID}
+TZ=${C_TZ}
+PEERS=${C_WIREGUARD_PEERS}
+PEERDNS=10.13.37.10
+INTERNAL_SUBNET=10.42.42.0/24
+ALLOWEDIPS=0.0.0.0/0
+```
+
+
+
+**Volumes:**
+* `./wireguard/conf:/config`
+* `/lib/modules:/lib/modules:ro`
+
+
+
+---
+
+
+## 🌐 Network Flow Analysis
+
+```mermaid
+sankey-beta
+    External Scope, blackhole, 1
+    External Scope, stargate, 1
+    Net: vpn_dns_net, theoracle, 1
+```
+
+## 🛠️ Operations & Quick Start
+
+```bash
+# Start all services in the background
+docker compose up -d
+
+# View real-time logs for a specific service
+docker compose logs -f [service]
+
+# Shut down and remove containers/networks
+docker compose down
+```
 <!-- DOCKUMENTOR END -->
