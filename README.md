@@ -1,301 +1,157 @@
-# Wiradeguard: your self-hosted dns sinkhole & privacy core
+# WireAdGuard
 
-This project provides the blueprints to forge your own hardened network core. The goal is to achieve **digital sovereignty** by aggressively filtering network traffic and eliminating data exfiltration at its source. You will build a system that you own and control, making your network actively hostile to advertisers, trackers, and malicious actors.
+WireAdGuard runs an IPv4 WireGuard gateway, AdGuard Home and a recursive Unbound resolver on one Linux host. The only port intended for the public network is the WireGuard UDP port.
 
-The stack is composed of three key layers:
+| Service | Address | Access |
+| --- | --- | --- |
+| WireGuard (`stargate`) | Host UDP 51820 by default | Each device gets its own profile |
+| AdGuard Home DNS (`blackhole`) | `10.13.37.10:53` TCP and UDP | VPN clients and the container network |
+| AdGuard Home administration | `127.0.0.1:3000` on the host | Use a local browser or SSH forwarding |
+| Unbound (`theoracle`) | `10.13.37.20:5335` TCP and UDP | AdGuard and resolver loopback only |
 
-  * **Encrypted transport (`WireGuard`)**: A high-speed, kernel-level VPN that acts as a secure, encrypted transport layer. All traffic from your devices is forced through this tunnel, preventing any local network or ISP-level snooping.
-
-  * **DNS sinkhole (`AdGuard Home`)**: The filtering engine and traffic controller. It intercepts all DNS queries and cross-references them against curated blocklists. Requests to advertising, malware, or tracking domains are **black-holed** sent to a null route, effectively ceasing to exist from your devices' perspective.
-
-  * **Recursive resolver (`Unbound`)**: A zero-knowledge DNS resolver that you control. Instead of forwarding your Browse habits to a third-party service (like Google's `8.8.8.8`), Unbound performs **recursive lookups** itself, querying the internet's root DNS servers directly. This ensures your DNS history remains private.
-
------
-
-## Architecture: the data flow
-
-The architecture is designed as a strict, sequential pipeline. Data must pass through each layer of inspection before it's allowed to reach the public internet.
+## How traffic flows
 
 ```mermaid
-graph LR
-    subgraph Your Device
-        A[Client Device]
-    end
-
-    subgraph Wiradeguard Core
-        A -- 1 DNS Query --> B(WireGuard)
-        B -- 2 Decrypt Query --> C[AdGuard Home]
-        C -- 3a Malicious Query --> D[Sinkhole Block]
-        C -- 3b Safe Query --> E[Unbound Resolver]
-        E -- 4 Resolve IP --> C
-        C -- 5 Return IP --> B
-        B -- 6 Send IP to Client --> A
-    end
-
-    subgraph Public Internet
-        F[Website]
-    end
-
-    A -- 7 Data Connection --> B
-    B -- 8 Route to Website --> F
+flowchart LR
+    Client -->|Encrypted tunnel| WG[WireGuard]
+    WG -->|DNS| AG[AdGuard Home]
+    AG -->|Allowed queries| UB[Unbound]
+    UB -->|Recursive DNS| NS[Authoritative servers]
+    WG -->|Other public IPv4 traffic| Internet
 ```
 
------
+[The firewall](wireguard/firewall.nft) loads in the WireGuard container before any tunnel starts. If loading fails, WireGuard stays down. Peers can query AdGuard over TCP and UDP port 53. The firewall blocks access through the tunnel to the admin UI, Unbound, other peers, private networks and other destinations on TCP or UDP ports 53 and 853. Only use the container network for trusted services. The host and other containers on that network can still reach the admin UI.
 
-## Understanding your DNS choices
+The profiles request both default routes. **Only IPv4 is forwarded.** IPv6 sent through the VPN is dropped. This avoids providing a separate IPv6 exit. Devices with split tunneling, local routes or VPN exclusions can still send traffic outside the tunnel. Use always-on VPN with a kill switch on each device if traffic must stop when the tunnel disconnects.
 
-To understand why this project is built this way, it's crucial to know who can see your Browse history in different setups.
+### Privacy limits
 
-### **Scenario 1: The default internet**
+- WireGuard encrypts traffic between the client and the gateway. Use HTTPS for the onward connection. The gateway and its provider can observe destination addresses.
+- Unbound validates signed DNS records using a persistent DNSSEC trust anchor. Its recursive queries normally travel in cleartext. Query name minimisation reduces what individual DNS servers learn. [RFC 9076](https://www.rfc-editor.org/rfc/rfc9076.html) describes what DNS observers can see.
+- DNS filtering applies to queries handled by AdGuard. DNS over HTTPS, custom ports and other tunnels can bypass it. Disable alternate secure DNS in managed browsers and devices or point them at a managed resolver. Review AdGuard query log and statistics retention before connecting clients.
+- Keep the server clock synchronized for DNSSEC. Unbound needs outbound TCP and UDP port 53 to authoritative servers.
 
-When you don't use a VPN, your Internet Service Provider (ISP) handles your DNS requests.
+## Upgrading an existing installation
 
-  * **What happens:** Your ISP sees every website you visit and can log this history. This data can be monetized or shared.
-
-### **Scenario 2: Using a VPN with a public DNS (e.g., Cloudflare)**
-
-This common setup involves routing your traffic through a WireGuard server, which then asks a public resolver like Cloudflare or Google for DNS records.
-
-  * **What happens:**
-    1.  Your **home ISP** is blinded. They only see encrypted traffic going to your server.
-    2.  Your server then forwards your DNS query (e.g., "what is the IP for `site.com`?") to Cloudflare.
-  * **The privacy issue:** You've simply shifted trust. Now, your **server's ISP** can see your server asking Cloudflare for information, and **Cloudflare** itself can log your entire Browse history.
-
-### **Scenario 3: The Wiradeguard way (full privacy with Unbound)**
-
-This project uses Unbound as your own private resolver, which is the key to maximizing privacy.
-
-  * **What happens:**
-    1.  Your **home ISP** is blinded, same as before.
-    2.  Your server's AdGuard Home passes the DNS query to your **own Unbound resolver**.
-    3.  Unbound does **not** forward the question to a single company. Instead, it communicates directly with the internet's authoritative root servers to find the answer itself.
-  * **The privacy benefit:** What your server's ISP sees is completely different. Instead of a neat stream of requests to a single company like Cloudflare, they see scattered, low-level DNS chatter to many different high-level servers across the internet. This pattern is much harder to track and doesn't create a clean log of your Browse habits for any single entity.
-
-### **Summary: Who sees your history?**
-
-| Setup | Your Home ISP | Your Server's ISP | Third-Party DNS (Cloudflare) |
-| :--- | :--- | :--- | :--- |
-| **Default Internet** | ✅ Yes | (not applicable) | (if used) |
-| **VPN + Public DNS** | ❌ No | ✅ Yes | ✅ Yes |
-| **Wiradeguard (VPN + Unbound)**| ❌ No | (only scattered traffic) | ❌ No |
-
-This project defaults to Scenario 3 because it prevents any single company from easily logging your entire digital life.
-
------
+1. Back up the private configuration directories and volumes securely. Keep your existing `.env`. Stop client traffic during the switch.
+2. Follow the host preparation steps below, then [update the images](#updating-images) and recreate the containers.
+3. **Change AdGuard's upstream and private reverse DNS addresses to `10.13.37.20:5335`.** Remove public fallbacks. See the AdGuard setup below.
+4. Re-import the regenerated WireGuard profiles on every device. Check that each has `AllowedIPs = 0.0.0.0/0,::/0` and `DNS = 10.13.37.10`. If you maintain custom templates in `wireguard/conf/templates/`, check them before deployment.
+5. The updated stack disables [profile QR codes in logs](https://docs.linuxserver.io/images/docker-wireguard/). Regeneration reuses keys. If old logs or profiles were disclosed, revoke the affected peers, generate fresh keys and re-enrol those devices.
 
 ## Deployment
 
 ### Prerequisites
 
-  * A Linux host (VPS or local machine) with root/sudo access.
-  * **Docker** and **Docker Compose** installed.
-  * `git` and `wget` installed.
+Use a Linux host with WireGuard and nftables support and sudo access. The examples below use
+rootful Podman with `podman-compose` or Docker with Docker Compose. Check that
+`10.13.37.0/24` and `10.42.42.0/24` do not overlap your existing networks.
 
-### Step 1: initial configuration
-
-Clone the repository and instantiate your local environment file.
+On Debian or Ubuntu, install the Podman dependencies with
 
 ```bash
-git clone https://github.com/opensecurity/wiradeguard
-cd wiradeguard
-cp .env-example .env
+sudo apt-get update
+sudo apt-get install -y podman podman-compose git make wget kmod dns-root-data
 ```
 
-Next, **edit the `.env` file**. Set your `C_TZ` (timezone), the number of WireGuard peers (`C_WIREGUARD_PEERS`), and the external VPN port (`C_WIREGUARD_PORT`).
+### Step 1. Initial configuration
 
-### Step 2: system preparation & deployment
-
-The `Makefile` automates the setup. First, prime the system by fetching the root hints file required by Unbound. Then, launch the stack.
+For a new installation, clone the repository and create your local environment file.
 
 ```bash
-# Fetch the root hints file for unbound
+git clone https://github.com/opensecurity/wireadguard.git
+cd wireadguard
+install -m 600 .env-example .env
+```
+
+Set `C_PUID` and `C_PGID` in `.env` to the output of `id -u` and `id -g`.
+Set `C_WIREGUARD_HOST` to the public IP address or DNS name clients will use
+(without a scheme or port), or leave `auto` for public IP detection. Set
+`C_TZ`, `C_WIREGUARD_PEERS` and `C_WIREGUARD_PORT` as needed. Allow the chosen
+UDP port (default 51820) through the firewall and forward it to the same port
+on this host if it is behind a router.
+
+### Step 2. Prepare and deploy
+
+Load the required modules on the host if they are modular. The container uses
+`NET_ADMIN` to configure the tunnel. Unbound uses the system's root hints
+when available and downloads them from InterNIC otherwise.
+
+```bash
+sudo modprobe -a wireguard nf_tables nft_ct nft_chain_nat nft_masq
+mkdir -p -m 700 adguard/conf wireguard/conf
 make get-root-hints
+```
 
-# (Optional but recommended) Apply kernel performance tuning
-make tune-host
+#### Podman
 
-# Build and launch the full stack in detached mode
+Run the same Compose file with the [podman-compose provider](https://github.com/containers/podman-compose).
+Use `sudo` consistently so each command sees the same containers and volumes.
+
+```bash
+sudo podman-compose config
+sudo podman-compose up -d
+sudo podman-compose ps
+sudo podman exec theoracle unbound-checkconf /usr/local/unbound/unbound.conf
+sudo podman exec stargate wg show
+```
+
+#### Docker
+
+```bash
 make up
 ```
 
-This command will pull the required images, build the containers, and generate your WireGuard client configurations in the `./wireguard/conf/` directory.
+Both launch methods generate WireGuard client profiles under `./wireguard/conf/`.
 
-### Step 3: finalizing the dns sinkhole
+### Step 3. Configure AdGuard Home
 
-This crucial one-time step directs AdGuard Home to use your private Unbound resolver instead of a public one.
+1. Open [AdGuard Home](http://127.0.0.1:3000) on the host. For a remote server, run `ssh -N -L 3000:127.0.0.1:3000 user@server` on your workstation and open the same URL there.
+2. In the wizard, listen on all interfaces inside the container. Keep the web interface on port **3000** and DNS on **53**. Create a strong, unique admin password.
+3. Under **Settings → DNS settings**, set both **Upstream DNS servers** and **Private reverse DNS servers** to `10.13.37.20:5335` only. Remove public fallback resolvers. If you use bootstrap DNS for named upstreams, direct it to the same address.
+4. Test the upstream, apply the settings and enable the desired filters. Do this before distributing profiles. DNS ports stay unpublished on the host.
 
-1.  Navigate to your AdGuard Home console at `http://<your_server_ip>:3000`.
-2.  Complete the initial setup wizard to create your admin account.
-3.  Go to **Settings -\> DNS settings**.
-4.  Under **Upstream DNS servers**, delete any default entries and add **only** your Unbound container:
-    ```
-    theoracle:53
-    ```
-5.  Under **Private reverse DNS servers**, add the same entry:
-    ```
-    theoracle:53
-    ```
-6.  Click **Apply**. Your DNS resolution is now fully self-contained.
+### Step 4. Connect devices
 
-### Step 4: connecting clients
+Transfer a separate profile securely to each device. Numbered profiles start at `wireguard/conf/peer1/peer1.conf`. The configuration files and QR images contain private keys. Keep them out of source control, chat and shared logs.
 
-Import a generated `.conf` file from `./wireguard/conf/` into your WireGuard client on your phone, laptop, or other devices. Once connected, all your traffic is being filtered through your Wiradeguard core.
+After connecting, check each device.
 
------
+- Run `nslookup example.org 10.13.37.10` and confirm the request in AdGuard's query log. Also verify that ordinary DNS requests from the device appear there.
+- Confirm that the public IPv4 address is the VPN server's exit address. On an IPv6-capable network, verify that public IPv6 connections fail while the tunnel is active. If IPv6 still works outside the VPN, enable the platform's leak protection or block IPv6 locally.
+- Confirm that the AdGuard admin page at `http://10.13.37.10:3000` is unreachable over the VPN. The host's loopback URL should still work.
 
 ## Operations
 
-All stack management is handled via the `Makefile`:
+| Action | Docker | Rootful Podman |
+| --- | --- | --- |
+| Apply configuration changes | `make up` | `sudo podman-compose up -d` |
+| Follow logs | `make logs` | `sudo podman-compose logs -f` |
+| Restart existing containers | `make restart` | `sudo podman-compose restart` |
+| Stop and retain volumes | `make down` | `sudo podman-compose down` |
 
-  * `make up`: Deploys and starts the entire stack.
-  * `make down`: Shuts down the stack and destroys its data volumes.
-  * `make logs`: Tails the aggregated logs from all running services in real-time.
-  * `make restart`: Performs a clean restart of all services.
+Compose starts the resolver as `_unbound` with all capabilities dropped. Keep that user setting in place. The resolver configuration skips a second user switch. Keep the `unbound_iana` volume writable by `_unbound` so it can update the DNSSEC trust anchor.
 
-<!-- DOCKUMENTOR START -->
-# 🐳 Docker Compose Architecture
+If you change only the firewall file, recreate `stargate` with `docker compose up -d --force-recreate stargate` or the corresponding Podman command to reload the bind mount. Never load the container firewall directly on the host.
 
-This documentation was automatically generated to map out the services, networks, and dependencies defined in the infrastructure.
+### Updating images
 
-## 🏗️ System Overview
+All three services use `:latest`. Pulling downloads the current images. Run `up` afterwards to apply them. Restarting an existing container keeps its original image. Updating the gateway may briefly interrupt VPN connections.
 
-### Architecture Flowchart
-```mermaid
-%%{init: {"flowchart": {"defaultRenderer": "elk", "nodeSpacing": 40, "rankSpacing": 50}}}%%
-flowchart TD
-    classDef exposed fill:#2d3748,stroke:#4299e1,stroke-width:2px,color:#fff,rx:5px,ry:5px;
-    classDef internal fill:#1a202c,stroke:#718096,stroke-width:1px,color:#e2e8f0,rx:5px,ry:5px;
-    classDef datastore fill:#2b6cb0,stroke:#63b3ed,stroke-width:2px,color:#fff,rx:8px,ry:8px;
-    theoracle["<b>theoracle</b><br/><i>unbound:latest</i>"]:::internal
-    blackhole(["<b>blackhole</b><br/><i>adguardhome:latest</i><br/>🔌 127.0.0.1:3000:3000"]):::exposed
-    stargate(["<b>stargate</b><br/><i>wireguard:latest</i><br/>🔌 ${C_WIREGUARD_PORT}:51820/udp"]):::exposed
-    blackhole --> theoracle
-    stargate --> blackhole
-```
-
-### Service Initialization Sequence
-```mermaid
-sequenceDiagram
-    autonumber
-    participant theoracle as theoracle
-    participant blackhole as blackhole
-    participant stargate as stargate
-    blackhole->>theoracle: Connection / Init
-    stargate->>blackhole: Connection / Init
-```
-
----
-
-## 📦 Services Specification
-
-
-### theoracle
-🐳 mvance/unbound:latest
-
-command: `Default entrypoint`
-
-| Configuration | Details |
-|--------------|---------|
-| **Networks** | vpn_dns_net |
-| **Dependencies** | None |
-
-
-
-
-
-
-**Volumes:**
-* `./unbound/:/opt/unbound/etc/unbound/`
-
-
-
----
-
-### blackhole
-🐳 adguard/adguardhome:latest
-
-command: `Default entrypoint`
-
-| Configuration | Details |
-|--------------|---------|
-| **Networks** | vpn_dns_net |
-| **Dependencies** | theoracle |
-
-
-**Exposed Ports:**
-* `External: 127.0.0.1:3000:3000`
-
-
-
-
-
-
-**Volumes:**
-* `adguard_work:/opt/adguardhome/work`
-* `./adguard/conf:/opt/adguardhome/conf`
-
-
-
----
-
-### stargate
-🐳 linuxserver/wireguard:latest
-
-command: `Default entrypoint`
-
-| Configuration | Details |
-|--------------|---------|
-| **Networks** | vpn_dns_net |
-| **Dependencies** | blackhole |
-
-
-**Exposed Ports:**
-* `External: ${C_WIREGUARD_PORT}:51820/udp`
-
-
-
-
-**Environment Variables:**
-```env
-PUID=${C_PUID}
-PGID=${C_PGID}
-TZ=${C_TZ}
-PEERS=${C_WIREGUARD_PEERS}
-PEERDNS=10.13.37.10
-INTERNAL_SUBNET=10.42.42.0/24
-ALLOWEDIPS=0.0.0.0/0
-```
-
-
-
-**Volumes:**
-* `./wireguard/conf:/config`
-* `/lib/modules:/lib/modules:ro`
-
-
-
----
-
-
-## 🌐 Network Flow Analysis
-
-```mermaid
-sankey-beta
-    External Scope, blackhole, 1
-    External Scope, stargate, 1
-    Net: vpn_dns_net, theoracle, 1
-```
-
-## 🛠️ Operations & Quick Start
+For Docker, run `make update` or the equivalent commands below.
 
 ```bash
-# Start all services in the background
-docker compose up -d
-
-# View real-time logs for a specific service
-docker compose logs -f [service]
-
-# Shut down and remove containers/networks
-docker compose down
+docker compose pull && docker compose up -d
 ```
-<!-- DOCKUMENTOR END -->
+
+For rootful Podman, run both commands with sudo.
+
+```bash
+sudo podman-compose pull && sudo podman-compose up -d --force-recreate
+```
+
+These commands retain named volumes and bind-mounted configuration.
+
+### Offline checks
+
+Validate the Compose file with `docker compose --env-file .env-example config -q` or `podman-compose --env-file .env-example config -q` before deployment.

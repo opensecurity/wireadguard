@@ -1,39 +1,42 @@
 SHELL := /bin/bash
--include .env
-export
 
-.PHONY: all up down logs restart check-env get-root-hints tune-host
+.PHONY: all up update down logs restart check-env get-root-hints tune-host
 
 all: up
 
 check-env:
 	@if [ ! -f .env ]; then \
-		echo "ERROR: .env file not found. Please create it from .env.example."; \
+		echo "ERROR: .env file not found. Please create it from .env-example."; \
 		exit 1; \
 	fi
+	@umask 077; mkdir -p adguard/conf wireguard/conf
 
 get-root-hints:
-	@if [ ! -f ./unbound/root.hints ]; then \
-		echo "Downloading root.hints from internic..."; \
-		wget https://www.internic.net/domain/named.root -O ./unbound/root.hints; \
+	@if [ -s ./unbound/root.hints ]; then \
+		echo "Keeping existing root.hints."; \
+	elif [ -s /usr/share/dns/root.hints ]; then \
+		cp /usr/share/dns/root.hints ./unbound/root.hints; \
 	else \
-		echo "root.hints file already exists. Skipping download."; \
+		wget https://www.internic.net/domain/named.root -O ./unbound/root.hints.tmp && \
+		test -s ./unbound/root.hints.tmp && \
+		mv ./unbound/root.hints.tmp ./unbound/root.hints; \
 	fi
+	@chmod 644 ./unbound/root.hints
 
 up: check-env get-root-hints
-	@echo "Forging the system... Starting all services."
-	docker compose up --build -d --remove-orphans
+	docker compose up -d --remove-orphans
+
+update: check-env get-root-hints
+	docker compose pull
+	docker compose up -d
 
 down:
-	@echo "Decommissioning the system... Stopping all services."
-	docker compose down -v
+	docker compose down
 
 logs:
-	@echo "Accessing service chronicles..."
 	docker compose logs -f
 
 restart:
-	@echo "Re-initiating service protocols..."
 	docker compose restart
 
 tune-host:

@@ -9,35 +9,45 @@ networks:
 
 volumes:
   adguard_work:
+  unbound_iana:
 
 services:
   theoracle:
-    image: mvance/unbound:latest
+    image: docker.io/madnuttah/unbound:latest
     container_name: theoracle
     hostname: theoracle
     restart: unless-stopped
-    security_opt: [ "no-new-privileges:true" ]
-    volumes: [ "./unbound/:/opt/unbound/etc/unbound/" ]
+    user: "_unbound"
+    environment:
+      DISABLE_SET_PERMS: "true"
+    cap_drop: [ "ALL" ]
+    read_only: true
+    security_opt: [ "no-new-privileges" ]
+    volumes:
+      - "./unbound/unbound.conf:/usr/local/unbound/unbound.conf:ro,Z"
+      - "./unbound/root.hints:/usr/local/unbound/root.hints:ro,Z"
+      - "unbound_iana:/usr/local/unbound/iana.d"
     networks:
       vpn_dns_net:
         ipv4_address: 10.13.37.20
     healthcheck:
-      test: [ "CMD", "unbound-control", "status" ]
+      test: [ "CMD-SHELL", "drill -Q -p 5335 @127.0.0.1 localhost. A | grep -Fxq 127.0.0.1" ]
+      start_period: 60s
       interval: 30s
       timeout: 10s
       retries: 3
 
   blackhole:
-    image: adguard/adguardhome:latest
+    image: docker.io/adguard/adguardhome:latest
     container_name: blackhole
     hostname: blackhole
     restart: unless-stopped
-    security_opt: [ "no-new-privileges:true" ]
+    security_opt: [ "no-new-privileges" ]
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
       - "adguard_work:/opt/adguardhome/work"
-      - "./adguard/conf:/opt/adguardhome/conf"
+      - "./adguard/conf:/opt/adguardhome/conf:Z"
     networks:
       vpn_dns_net:
         ipv4_address: 10.13.37.10
@@ -46,25 +56,41 @@ services:
         condition: service_healthy
 
   stargate:
-    image: linuxserver/wireguard:latest
+    image: docker.io/linuxserver/wireguard:latest
     container_name: stargate
     hostname: stargate
     restart: unless-stopped
-    cap_add: [ "NET_ADMIN", "SYS_MODULE" ]
+    # Apply the policy before /init can start any tunnel, including saved ones.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        nft -f /etc/wireadguard.nft
+        nft list chain inet wireadguard forward >/dev/null
+        exec /init
+    # Load WireGuard on the host so the container cannot load kernel modules.
+    cap_add: [ "NET_ADMIN" ]
+    security_opt: [ "no-new-privileges" ]
     sysctls:
+      - net.ipv4.ip_forward=1
       - net.ipv4.conf.all.src_valid_mark=1
     ports: [ "${C_WIREGUARD_PORT}:51820/udp" ]
     volumes:
-      - "./wireguard/conf:/config"
-      - "/lib/modules:/lib/modules:ro"
+      - "./wireguard/conf:/config:Z"
+      - "./wireguard/firewall.nft:/etc/wireadguard.nft:ro,Z"
     environment:
       - PUID=${C_PUID}
       - PGID=${C_PGID}
       - TZ=${C_TZ}
+      - SERVERURL=${C_WIREGUARD_HOST:-auto}
+      - SERVERPORT=${C_WIREGUARD_PORT}
       - PEERS=${C_WIREGUARD_PEERS}
       - PEERDNS=10.13.37.10
-      - INTERNAL_SUBNET=10.42.42.0/24
-      - ALLOWEDIPS=0.0.0.0/0
+      - INTERNAL_SUBNET=10.42.42.0
+      # Capture IPv6 on clients. The server only forwards IPv4.
+      - ALLOWEDIPS=0.0.0.0/0,::/0
+      - LOG_CONFS=false
+      - UMASK=077
     networks: [ "vpn_dns_net" ]
     depends_on: [ "blackhole" ]
 

@@ -1,0 +1,32 @@
+# Only loaded inside stargate's network namespace. Replace our own table
+# atomically without touching the runtime's DNS, forwarding or NAT rules.
+table inet wireadguard
+delete table inet wireadguard
+
+table inet wireadguard {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "wg*" drop
+    }
+
+    chain forward {
+        type filter hook forward priority -10; policy drop;
+        iifname "eth*" oifname "wg0" ct state established,related accept
+        iifname "wg0" oifname "eth*" ip saddr 10.42.42.0/24 jump peers
+    }
+
+    chain peers {
+        # AdGuard DNS is the only service peers need on the private network.
+        ip daddr 10.13.37.10 meta l4proto { tcp, udp } th dport 53 accept
+        meta l4proto { tcp, udp } th dport { 53, 853 } drop
+
+        # Keep peers away from LANs, the bridge, metadata and special-use IPs.
+        ip daddr {
+            0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+            169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
+            192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+            203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4
+        } drop
+        accept
+    }
+}

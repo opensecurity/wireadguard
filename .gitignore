@@ -7,6 +7,7 @@
 # The WireGuard container generates all configurations, including private keys,
 # in this directory. It MUST be ignored to protect your secrets.
 /wireguard/conf/
+/adguard/conf/
 
 # The AdGuard Home and WireGuard volumes contain runtime databases and state.
 # This is a safeguard in case named volumes are mapped to local directories.
