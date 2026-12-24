@@ -33,7 +33,7 @@ The profiles request both default routes. **Only IPv4 is forwarded.** IPv6 sent 
 
 ## Upgrading an existing installation
 
-1. Back up the private configuration directories and volumes securely. Keep your existing `.env`. Stop client traffic during the switch.
+1. Back up the private configuration directories and volumes securely. Keep your existing `.env`. If you previously ran the stack as root, stop that instance and migrate the named volumes and bind-mounted files to your regular account before starting the rootless stack. Rootful and rootless engines have separate storage.
 2. Follow the host preparation steps below, then [update the images](#updating-images) and recreate the containers.
 3. **Change AdGuard's upstream and private reverse DNS addresses to `10.13.37.20:5335`.** Remove public fallbacks. See the AdGuard setup below.
 4. Re-import the regenerated WireGuard profiles on every device. Check that each has `AllowedIPs = 0.0.0.0/0,::/0` and `DNS = 10.13.37.10`. If you maintain custom templates in `wireguard/conf/templates/`, check them before deployment.
@@ -43,16 +43,11 @@ The profiles request both default routes. **Only IPv4 is forwarded.** IPv6 sent 
 
 ### Prerequisites
 
-Use a Linux host with WireGuard and nftables support and sudo access. The examples below use
-rootful Podman with `podman-compose` or Docker with Docker Compose. Check that
-`10.13.37.0/24` and `10.42.42.0/24` do not overlap your existing networks.
+Run the stack from your regular Linux account using [rootless Podman](https://github.com/containers/podman/blob/main/docs/tutorials/rootless_tutorial.md) with `podman-compose` or [rootless Docker](https://docs.docker.com/engine/security/rootless/) with Docker Compose. Keep using the same account for setup, updates and logs.
 
-On Debian or Ubuntu, install the Podman dependencies with
+The host needs working user namespaces, subordinate UID and GID ranges, and kernel support for WireGuard and nftables. An administrator may need to install packages, enable these features or open the chosen UDP port once. The container cannot load host kernel modules. Check that `10.13.37.0/24` and `10.42.42.0/24` do not overlap your existing networks.
 
-```bash
-sudo apt-get update
-sudo apt-get install -y podman podman-compose git make wget kmod dns-root-data
-```
+For Debian or Ubuntu, the Podman setup uses `podman`, `podman-compose`, `uidmap`, `passt` or `slirp4netns`, `git`, `make`, `wget` and `dns-root-data`. Use the default host ports 3000 and 51820 or choose a WireGuard port your account can publish.
 
 ### Step 1. Initial configuration
 
@@ -64,7 +59,9 @@ cd wireadguard
 install -m 600 .env-example .env
 ```
 
-Set `C_PUID` and `C_PGID` in `.env` to the output of `id -u` and `id -g`.
+Keep the example `C_PUID` and `C_PGID` unless you have a custom user mapping.
+They control file ownership inside the WireGuard container. Rootless engines
+can map those IDs to different IDs on the host. Step 4 covers profile access.
 Set `C_WIREGUARD_HOST` to the public IP address or DNS name clients will use
 (without a scheme or port), or leave `auto` for public IP detection. Set
 `C_TZ`, `C_WIREGUARD_PEERS` and `C_WIREGUARD_PORT` as needed. Allow the chosen
@@ -73,32 +70,34 @@ on this host if it is behind a router.
 
 ### Step 2. Prepare and deploy
 
-Load the required modules on the host if they are modular. The container uses
-`NET_ADMIN` to configure the tunnel. Unbound uses the system's root hints
-when available and downloads them from InterNIC otherwise.
+WireGuard uses `NET_ADMIN` inside the container's network namespace to configure
+the tunnel and firewall. The Makefile uses the system's root hints when
+available and downloads them from InterNIC otherwise.
 
 ```bash
-sudo modprobe -a wireguard nf_tables nft_ct nft_chain_nat nft_masq
 mkdir -p -m 700 adguard/conf wireguard/conf
 make get-root-hints
 ```
 
 #### Podman
 
-Run the same Compose file with the [podman-compose provider](https://github.com/containers/podman-compose).
-Use `sudo` consistently so each command sees the same containers and volumes.
+Check that the first command prints `true` before starting the stack.
 
 ```bash
-sudo podman-compose config
-sudo podman-compose up -d
-sudo podman-compose ps
-sudo podman exec theoracle unbound-checkconf /usr/local/unbound/unbound.conf
-sudo podman exec stargate wg show
+podman info --format '{{.Host.Security.Rootless}}'
+podman-compose config
+podman-compose up -d
+podman-compose ps
+podman exec theoracle unbound-checkconf /usr/local/unbound/unbound.conf
+podman exec stargate wg show
 ```
 
 #### Docker
 
+Check that the selected Docker engine lists `name=rootless` in its security options. Membership in the `docker` group alone can give access to a rootful daemon.
+
 ```bash
+docker info --format '{{json .SecurityOptions}}'
 make up
 ```
 
@@ -115,6 +114,14 @@ Both launch methods generate WireGuard client profiles under `./wireguard/conf/`
 
 Transfer a separate profile securely to each device. Numbered profiles start at `wireguard/conf/peer1/peer1.conf`. The configuration files and QR images contain private keys. Keep them out of source control, chat and shared logs.
 
+If your account cannot read a mapped profile directly, export it into a private directory on the host. For Docker, replace `podman exec` with `docker exec`.
+
+```bash
+profile_dir=$(mktemp -d "$HOME/wireguard.XXXXXXXX") &&
+  podman exec stargate cat /config/peer1/peer1.conf > "$profile_dir/peer1.conf" &&
+  printf 'Profile saved to %s/peer1.conf\n' "$profile_dir"
+```
+
 After connecting, check each device.
 
 - Run `nslookup example.org 10.13.37.10` and confirm the request in AdGuard's query log. Also verify that ordinary DNS requests from the device appear there.
@@ -123,12 +130,12 @@ After connecting, check each device.
 
 ## Operations
 
-| Action | Docker | Rootful Podman |
+| Action | Rootless Docker | Rootless Podman |
 | --- | --- | --- |
-| Apply configuration changes | `make up` | `sudo podman-compose up -d` |
-| Follow logs | `make logs` | `sudo podman-compose logs -f` |
-| Restart existing containers | `make restart` | `sudo podman-compose restart` |
-| Stop and retain volumes | `make down` | `sudo podman-compose down` |
+| Apply configuration changes | `make up` | `podman-compose up -d` |
+| Follow logs | `make logs` | `podman-compose logs -f` |
+| Restart existing containers | `make restart` | `podman-compose restart` |
+| Stop and retain volumes | `make down` | `podman-compose down` |
 
 Compose starts the resolver as `_unbound` with all capabilities dropped. Keep that user setting in place. The resolver configuration skips a second user switch. Keep the `unbound_iana` volume writable by `_unbound` so it can update the DNSSEC trust anchor.
 
@@ -144,10 +151,10 @@ For Docker, run `make update` or the equivalent commands below.
 docker compose pull && docker compose up -d
 ```
 
-For rootful Podman, run both commands with sudo.
+For Podman, run the following from the account that started the stack.
 
 ```bash
-sudo podman-compose pull && sudo podman-compose up -d --force-recreate
+podman-compose pull && podman-compose up -d --force-recreate
 ```
 
 These commands retain named volumes and bind-mounted configuration.

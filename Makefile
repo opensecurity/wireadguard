@@ -39,7 +39,8 @@ logs:
 restart:
 	docker compose restart
 
+# Optional host administration only. No stack operation depends on this.
 tune-host:
 	@echo "Applying host system tuning for Unbound..."
-	sudo sysctl -w net.core.rmem_max=4194304
-	sudo sysctl -w net.core.wmem_max=4194304
+	sysctl -w net.core.rmem_max=4194304
+	sysctl -w net.core.wmem_max=4194304
